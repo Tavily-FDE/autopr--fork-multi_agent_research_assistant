@@ -1,5 +1,5 @@
 """
-MCP Server per Web Search usando DuckDuckGo.
+MCP Server per Web Search (DuckDuckGo o Tavily).
 
 Questo server espone tool per:
 - Ricerca web generica
@@ -10,7 +10,6 @@ Segue le best practices MCP di Anthropic.
 """
 
 import json
-import os
 import asyncio
 from datetime import datetime
 from typing import Optional, List
@@ -21,16 +20,20 @@ from pydantic import BaseModel, Field, ConfigDict
 import httpx
 from ddgs import DDGS
 
+from config import SEARCH_PROVIDER
+
 # =============================================================================
 # Tavily Configuration (optional, enabled via SEARCH_PROVIDER=tavily)
 # =============================================================================
 
-SEARCH_PROVIDER = os.environ.get("SEARCH_PROVIDER", "ddgs").lower()
-
 _tavily_client = None
 if SEARCH_PROVIDER == "tavily":
-    from tavily import TavilyClient
-    _tavily_client = TavilyClient()  # uses TAVILY_API_KEY env var
+    try:
+        from tavily import TavilyClient
+        _tavily_client = TavilyClient()  # uses TAVILY_API_KEY env var
+    except Exception as e:
+        import warnings
+        warnings.warn(f"Tavily init failed: {e}. Falling back to DuckDuckGo.")
 
 # =============================================================================
 # Server Initialization
@@ -222,20 +225,21 @@ async def extract_page_text(url: str, max_length: int = 5000) -> str:
 )
 async def web_search_query(params: WebSearchInput) -> str:
     """
-    Esegue una ricerca web usando DuckDuckGo.
-    
+    Esegue una ricerca web (DuckDuckGo o Tavily, in base a SEARCH_PROVIDER).
+
     Utile per trovare informazioni generali, documenti, articoli.
     Restituisce titolo, URL e snippet per ogni risultato.
-    
+
     Args:
         params: WebSearchInput con query, max_results, region, response_format
-    
+
     Returns:
         Risultati di ricerca in formato markdown o JSON
     """
     try:
         if SEARCH_PROVIDER == "tavily" and _tavily_client is not None:
-            response = _tavily_client.search(
+            response = await asyncio.to_thread(
+                _tavily_client.search,
                 query=params.query,
                 max_results=params.max_results,
                 topic="general",
@@ -285,14 +289,14 @@ async def web_search_query(params: WebSearchInput) -> str:
 )
 async def web_search_news(params: NewsSearchInput) -> str:
     """
-    Cerca news recenti usando DuckDuckGo News.
-    
+    Cerca news recenti (DuckDuckGo News o Tavily, in base a SEARCH_PROVIDER).
+
     Ideale per trovare articoli di attualità, comunicati stampa,
     aggiornamenti di mercato.
-    
+
     Args:
         params: NewsSearchInput con query, max_results, timelimit
-    
+
     Returns:
         News in formato markdown o JSON con titolo, fonte, data, URL
     """
@@ -301,7 +305,8 @@ async def web_search_news(params: NewsSearchInput) -> str:
             # Map timelimit to Tavily time_range: d->day, w->week, m->month
             time_map = {"d": "day", "w": "week", "m": "month"}
             time_range = time_map.get(params.timelimit, "week")
-            response = _tavily_client.search(
+            response = await asyncio.to_thread(
+                _tavily_client.search,
                 query=params.query,
                 max_results=params.max_results,
                 topic="news",
@@ -368,7 +373,7 @@ async def web_search_fetch_page(params: FetchPageInput) -> str:
     """
     try:
         if SEARCH_PROVIDER == "tavily" and _tavily_client is not None and params.extract_text:
-            response = _tavily_client.extract(urls=[params.url])
+            response = await asyncio.to_thread(_tavily_client.extract, urls=[params.url])
             results = response.get("results", [])
             if results:
                 raw = results[0].get("raw_content", "") or results[0].get("text", "")
