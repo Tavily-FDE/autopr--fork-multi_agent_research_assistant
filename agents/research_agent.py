@@ -2,7 +2,7 @@
 Research Agent - Agente specializzato nella ricerca di informazioni.
 
 Responsabilità:
-- Ricerca web (DuckDuckGo)
+- Ricerca web (DuckDuckGo / Tavily)
 - Ricerca news
 - Ranking e filtraggio fonti
 - Estrazione contenuti rilevanti
@@ -97,16 +97,19 @@ class ResearchAgent(BaseAgent):
         )
     
     def _get_tavily_client(self):
-        """Restituisce un'istanza di TavilyClient."""
-        from tavily import TavilyClient
-        return TavilyClient(api_key=TAVILY_API_KEY)
+        """Restituisce un'istanza cached di TavilyClient."""
+        if not hasattr(self, "_tavily_client") or self._tavily_client is None:
+            from tavily import TavilyClient
+            self._tavily_client = TavilyClient(api_key=TAVILY_API_KEY)
+        return self._tavily_client
 
     async def _web_search(self, query: str, max_results: int = 10) -> List[Dict]:
         """Esegue ricerca web via Tavily o DuckDuckGo."""
         if SEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
             try:
                 client = self._get_tavily_client()
-                response = client.search(
+                response = await asyncio.to_thread(
+                    client.search,
                     query=query,
                     max_results=max_results,
                     search_depth="basic",
@@ -139,7 +142,8 @@ class ResearchAgent(BaseAgent):
         if SEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
             try:
                 client = self._get_tavily_client()
-                response = client.search(
+                response = await asyncio.to_thread(
+                    client.search,
                     query=query,
                     max_results=max_results,
                     search_depth="basic",
@@ -151,7 +155,7 @@ class ResearchAgent(BaseAgent):
                         "title": r.get("title", ""),
                         "href": r.get("url", ""),
                         "body": r.get("content", ""),
-                        "source": r.get("url", ""),
+                        "source": r.get("source", r.get("url", "")),
                         "date": r.get("published_date", ""),
                     })
                 return results
@@ -173,9 +177,9 @@ class ResearchAgent(BaseAgent):
         if SEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
             try:
                 client = self._get_tavily_client()
-                response = client.extract(
+                response = await asyncio.to_thread(
+                    client.extract,
                     urls=[url],
-                    chunks_per_source=3,
                 )
                 texts = []
                 for r in response.get("results", []):
