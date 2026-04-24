@@ -14,12 +14,13 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 
 from .base_agent import (
-    BaseAgent, 
-    AgentMessage, 
-    MessageType, 
+    BaseAgent,
+    AgentMessage,
+    MessageType,
     AgentCapability,
     get_registry
 )
+from config import SEARCH_PROVIDER, TAVILY_API_KEY
 
 
 RESEARCH_AGENT_PROMPT = """Sei un Research Agent specializzato nella ricerca di informazioni.
@@ -95,10 +96,36 @@ class ResearchAgent(BaseAgent):
             success=False
         )
     
+    def _get_tavily_client(self):
+        """Restituisce un'istanza di TavilyClient."""
+        from tavily import TavilyClient
+        return TavilyClient(api_key=TAVILY_API_KEY)
+
     async def _web_search(self, query: str, max_results: int = 10) -> List[Dict]:
-        """Esegue ricerca web via DuckDuckGo."""
+        """Esegue ricerca web via Tavily o DuckDuckGo."""
+        if SEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
+            try:
+                client = self._get_tavily_client()
+                response = client.search(
+                    query=query,
+                    max_results=max_results,
+                    search_depth="basic",
+                    topic="general",
+                )
+                # Normalise keys to match DDGS format (href, body, title)
+                results = []
+                for r in response.get("results", []):
+                    results.append({
+                        "title": r.get("title", ""),
+                        "href": r.get("url", ""),
+                        "body": r.get("content", ""),
+                    })
+                return results
+            except Exception as e:
+                self.log(f"Errore Tavily web search, fallback a DDGS: {e}", "ERROR")
+
+        # Default / fallback: DuckDuckGo
         from ddgs import DDGS
-        
         try:
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=max_results))
@@ -108,9 +135,31 @@ class ResearchAgent(BaseAgent):
             return []
     
     async def _news_search(self, query: str, max_results: int = 10, timelimit: str = "w") -> List[Dict]:
-        """Cerca news recenti."""
+        """Cerca news recenti via Tavily o DuckDuckGo."""
+        if SEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
+            try:
+                client = self._get_tavily_client()
+                response = client.search(
+                    query=query,
+                    max_results=max_results,
+                    search_depth="basic",
+                    topic="news",
+                )
+                results = []
+                for r in response.get("results", []):
+                    results.append({
+                        "title": r.get("title", ""),
+                        "href": r.get("url", ""),
+                        "body": r.get("content", ""),
+                        "source": r.get("url", ""),
+                        "date": r.get("published_date", ""),
+                    })
+                return results
+            except Exception as e:
+                self.log(f"Errore Tavily news search, fallback a DDGS: {e}", "ERROR")
+
+        # Default / fallback: DuckDuckGo
         from ddgs import DDGS
-        
         try:
             with DDGS() as ddgs:
                 results = list(ddgs.news(query, max_results=max_results, timelimit=timelimit))
@@ -120,22 +169,40 @@ class ResearchAgent(BaseAgent):
             return []
     
     async def _fetch_page(self, url: str) -> str:
-        """Recupera contenuto pagina web."""
+        """Recupera contenuto pagina web via Tavily extract o httpx+BS4."""
+        if SEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
+            try:
+                client = self._get_tavily_client()
+                response = client.extract(
+                    urls=[url],
+                    chunks_per_source=3,
+                )
+                texts = []
+                for r in response.get("results", []):
+                    raw = r.get("raw_content") or r.get("text", "")
+                    if raw:
+                        texts.append(raw)
+                if texts:
+                    return "\n".join(texts)[:10000]
+            except Exception as e:
+                self.log(f"Errore Tavily extract, fallback a httpx: {e}", "ERROR")
+
+        # Default / fallback: httpx + BeautifulSoup
         import httpx
         from bs4 import BeautifulSoup
-        
+
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.get(url, follow_redirects=True)
                 response.raise_for_status()
-                
+
                 soup = BeautifulSoup(response.text, "lxml")
                 for tag in soup(["script", "style", "nav", "footer", "header"]):
                     tag.decompose()
-                
+
                 text = soup.get_text(separator="\n", strip=True)
                 return text[:10000]
-                
+
         except Exception as e:
             self.log(f"Errore fetch: {e}", "ERROR")
             return ""

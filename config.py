@@ -48,6 +48,12 @@ MCP_TIMEOUT: int = 30
 # WEB SEARCH CONFIGURATION
 # =============================================================================
 
+# Search provider: "ddgs" (default) or "tavily"
+SEARCH_PROVIDER: str = os.getenv("SEARCH_PROVIDER", "ddgs")
+
+# Tavily API key (required when SEARCH_PROVIDER=tavily)
+TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "")
+
 # Numero massimo di risultati per ricerca
 MAX_SEARCH_RESULTS: int = 10
 
