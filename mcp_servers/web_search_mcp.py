@@ -10,6 +10,7 @@ Segue le best practices MCP di Anthropic.
 """
 
 import json
+import os
 import asyncio
 from datetime import datetime
 from typing import Optional, List
@@ -19,6 +20,17 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field, ConfigDict
 import httpx
 from ddgs import DDGS
+
+# =============================================================================
+# Tavily Configuration (optional, enabled via SEARCH_PROVIDER=tavily)
+# =============================================================================
+
+SEARCH_PROVIDER = os.environ.get("SEARCH_PROVIDER", "ddgs").lower()
+
+_tavily_client = None
+if SEARCH_PROVIDER == "tavily":
+    from tavily import TavilyClient
+    _tavily_client = TavilyClient()  # uses TAVILY_API_KEY env var
 
 # =============================================================================
 # Server Initialization
@@ -222,13 +234,28 @@ async def web_search_query(params: WebSearchInput) -> str:
         Risultati di ricerca in formato markdown o JSON
     """
     try:
-        with DDGS() as ddgs:
-            results = list(ddgs.text(
-                params.query,
-                region=params.region,
-                max_results=params.max_results
-            ))
-        
+        if SEARCH_PROVIDER == "tavily" and _tavily_client is not None:
+            response = _tavily_client.search(
+                query=params.query,
+                max_results=params.max_results,
+                topic="general",
+            )
+            results = [
+                {
+                    "title": r.get("title", ""),
+                    "href": r.get("url", ""),
+                    "body": r.get("content", ""),
+                }
+                for r in response.get("results", [])
+            ]
+        else:
+            with DDGS() as ddgs:
+                results = list(ddgs.text(
+                    params.query,
+                    region=params.region,
+                    max_results=params.max_results
+                ))
+
         if params.response_format == ResponseFormat.JSON:
             return json.dumps({
                 "query": params.query,
@@ -238,7 +265,7 @@ async def web_search_query(params: WebSearchInput) -> str:
             }, indent=2, ensure_ascii=False)
         else:
             return format_search_results_markdown(results, params.query)
-            
+
     except Exception as e:
         error_msg = f"Errore durante la ricerca: {str(e)}"
         if params.response_format == ResponseFormat.JSON:
@@ -270,13 +297,34 @@ async def web_search_news(params: NewsSearchInput) -> str:
         News in formato markdown o JSON con titolo, fonte, data, URL
     """
     try:
-        with DDGS() as ddgs:
-            results = list(ddgs.news(
-                params.query,
+        if SEARCH_PROVIDER == "tavily" and _tavily_client is not None:
+            # Map timelimit to Tavily time_range: d->day, w->week, m->month
+            time_map = {"d": "day", "w": "week", "m": "month"}
+            time_range = time_map.get(params.timelimit, "week")
+            response = _tavily_client.search(
+                query=params.query,
                 max_results=params.max_results,
-                timelimit=params.timelimit
-            ))
-        
+                topic="news",
+                time_range=time_range,
+            )
+            results = [
+                {
+                    "title": r.get("title", ""),
+                    "url": r.get("url", ""),
+                    "body": r.get("content", ""),
+                    "source": "",
+                    "date": r.get("published_date", ""),
+                }
+                for r in response.get("results", [])
+            ]
+        else:
+            with DDGS() as ddgs:
+                results = list(ddgs.news(
+                    params.query,
+                    max_results=params.max_results,
+                    timelimit=params.timelimit
+                ))
+
         if params.response_format == ResponseFormat.JSON:
             return json.dumps({
                 "query": params.query,
@@ -287,7 +335,7 @@ async def web_search_news(params: NewsSearchInput) -> str:
             }, indent=2, ensure_ascii=False)
         else:
             return format_news_results_markdown(results, params.query)
-            
+
     except Exception as e:
         error_msg = f"Errore durante la ricerca news: {str(e)}"
         if params.response_format == ResponseFormat.JSON:
@@ -319,7 +367,18 @@ async def web_search_fetch_page(params: FetchPageInput) -> str:
         Contenuto della pagina (testo estratto o HTML)
     """
     try:
-        if params.extract_text:
+        if SEARCH_PROVIDER == "tavily" and _tavily_client is not None and params.extract_text:
+            response = _tavily_client.extract(urls=[params.url])
+            results = response.get("results", [])
+            if results:
+                raw = results[0].get("raw_content", "") or results[0].get("text", "")
+                content = raw[:params.max_length]
+                if len(raw) > params.max_length:
+                    content += "\n\n[... contenuto troncato ...]"
+            else:
+                content = "Nessun contenuto estratto."
+            return f"## Contenuto da: {params.url}\n\n{content}"
+        elif params.extract_text:
             content = await extract_page_text(params.url, params.max_length)
             return f"## Contenuto da: {params.url}\n\n{content}"
         else:
@@ -328,7 +387,7 @@ async def web_search_fetch_page(params: FetchPageInput) -> str:
                 response.raise_for_status()
                 html = response.text[:params.max_length]
                 return f"## HTML da: {params.url}\n\n```html\n{html}\n```"
-                
+
     except httpx.HTTPStatusError as e:
         return f"## ❌ Errore HTTP {e.response.status_code}\n\nImpossibile accedere a: {params.url}"
     except Exception as e:
